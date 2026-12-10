@@ -8,12 +8,14 @@ from collections.abc import Iterable
 from io import StringIO
 from math import isqrt
 from pathlib import Path
-from typing import cast, overload
+from typing import TYPE_CHECKING, cast, overload
 
 import numpy as np
-import pandas as pd
 
 import sax
+
+if TYPE_CHECKING:
+    import pandas as pd
 
 __all__ = [
     "parse_touchstone",
@@ -45,6 +47,7 @@ def parse_touchstone(
     Note:
         This function uses skrf.Network to parse the touchstone file.
     """
+    import pandas as pd
     import skrf
     import xarray as xr
 
@@ -153,6 +156,7 @@ def write_touchstone(df: pd.DataFrame, path: str | Path | None = None) -> Path |
         This function uses skrf.Network.write_touchstone to save the S-parameters.
 
     """
+    import pandas as pd
     import skrf
 
     df = df.copy()

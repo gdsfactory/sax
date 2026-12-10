@@ -25,16 +25,15 @@ from typing import (
 import jax
 import jax.numpy as jnp
 import numpy as np
-import orjson
 import yaml
 from numpy.exceptions import ComplexWarning
-
-if TYPE_CHECKING:
-    import pandas as pd
 
 import sax
 
 from .s import reciprocal
+
+if TYPE_CHECKING:
+    import pandas as pd
 
 T = TypeVar("T")
 
@@ -696,6 +695,8 @@ def hash_dict(dic: dict) -> int:
         # Same settings will always produce the same hash
         ```
     """
+    import orjson
+
     return int(
         md5(
             orjson.dumps(
