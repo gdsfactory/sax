@@ -48,19 +48,19 @@ def parse_touchstone(
         This function uses skrf.Network to parse the touchstone file.
     """
     import pandas as pd
-    import skrf as rf
+    import skrf
     import xarray as xr
 
     if isinstance(content_or_filename, str) and "\n" in content_or_filename:
         with StringIO(content_or_filename) as stream:
             stream.name = _touchstone_name(content_or_filename)
-            ntwk = rf.Network(stream)  # type: ignore[reportArgumentType]
+            ntwk = skrf.Network(stream)  # type: ignore[reportArgumentType]
     else:
         path = Path(content_or_filename).resolve()
         if not path.exists():
             msg = f"Touchstone file {path!r} not found."
             raise FileNotFoundError(msg)
-        ntwk = rf.Network(str(path))
+        ntwk = skrf.Network(str(path))
 
     labels = list(ports)
     if not labels:
