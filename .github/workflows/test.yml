@@ -65,6 +65,9 @@ jobs:
         uses: actions/checkout@v6
       - name: Install UV
         uses: astral-sh/setup-uv@v7
+      - name: Install unzip (Windows)
+        if: runner.os == 'Windows'
+        run: choco install unzip --no-progress --yes
       - name: Install Just
         uses: taiki-e/install-action@just
       - name: Install HDF5 (macOS)

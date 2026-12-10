@@ -57,6 +57,8 @@ coverage, and pre-commit jobs. This keeps CI on the minimum supported Python ser
 even when runner tools install a newer interpreter.
 The pre-commit job uses `just dev`, which honors `UV_PYTHON` and defaults to Python
 3.12 when that variable is unset.
+The Windows test job explicitly installs `unzip` before the Just installer,
+which needs it to extract its release archive on runners that omit the tool.
 
 Preferred environment setup respects the checked-in metadata and lockfile:
 
