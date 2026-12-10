@@ -39,6 +39,14 @@ Representative contracts:
 - `coupler`: dispersive coupling angle with cosine through amplitude and negative
   sine quadrature cross amplitude. Its `coupling0` is not interchangeable with the
   ideal model's power-coupling parameter.
+- `mmi1x2` and `mmi2x2`: the Gaussian amplitude response in inverse wavelength
+  is evaluated independently at each wavelength, with no normalization over the
+  supplied batch. Scalar calls, batched calls, and `jax.vmap` agree even for sweeps
+  that omit the peak. At its center the envelope is `10**(-abs(loss_dB)/20)`,
+  multiplied by the amplitude splitting ratio. `mmi2x2` centers its cross-port
+  envelope at `wl0 + shift` and retains its quadrature phase.
+  `test_mmi_models.py` covers batch independence, center loss, splitting, shifted
+  cross peaks, far-off-band underflow, JIT/vmap, and scalar power gradients.
 - `phase_shifter`: adds `pi*voltage` to propagation phase; `loss` is dB per
   micrometer, giving total loss `loss*length`. Historical numerical behavior is
   retained; `attenuator` is the separate lumped-loss model.

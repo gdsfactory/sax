@@ -108,6 +108,8 @@ def mmi1x2(
 ) -> sax.SDict:
     r"""Realistic 1x2 MMI splitter model with dispersion and loss.
 
+    Each wavelength is evaluated independently of the other points in the sweep.
+
     ```{svgbob}
             +-------------+     out1
             |             |---* o2
@@ -172,6 +174,8 @@ def mmi2x2(
     splitting_ratio_thru: sax.FloatArrayLike = 0.5,
 ) -> sax.SDict:
     r"""Realistic 2x2 MMI coupler model with dispersion and asymmetry.
+
+    Each wavelength is evaluated independently of the other points in the sweep.
 
     ```{svgbob}
     in1     +-------------+     out1
@@ -266,8 +270,9 @@ def _mmi_amp(
     sigma = _fwhm / (2 * jnp.sqrt(2 * jnp.log(2)))
     # Gaussian response in frequency domain
     spectral_response = jnp.exp(-((f - f0) ** 2) / (2 * sigma**2))
-    # Apply loss to amplitude, not power
-    amplitude = max_amplitude * spectral_response / spectral_response.max()
+    # The Gaussian is unity at wl0; no batch-dependent normalization is needed.
+    # Apply loss to amplitude, not power.
+    amplitude = max_amplitude * spectral_response
     return jnp.asarray(amplitude)
 
 
