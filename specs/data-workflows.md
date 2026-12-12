@@ -132,3 +132,7 @@ later dictionaries precedence; `update_settings` updates existing leaf keys, not
 arbitrary new global parameters. Preserve wrapped model signatures where supported.
 Tests: [`01_utils.ipynb`](../src/tests/nbs/01_utils.ipynb). Do not treat utility
 renaming or flattening as a guaranteed lossless transformation of every netlist field.
+
+`hash_dict` sorts dictionary keys before serialization. Scalar settings serialize as
+JSON values, and noncontiguous NumPy views hash like equivalent contiguous arrays.
+`test_hash_dict.py` checks both cases and an existing numeric-array digest.
