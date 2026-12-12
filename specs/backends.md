@@ -41,7 +41,9 @@ Connections add both directions. Repeated identical endpoint pairs are deduplica
 multiple distinct neighbors remain separate links. Symbolic sparse analysis is
 reused; numerical values are assembled and solved at evaluation time. Topology
 indices are made concrete NumPy arrays during discovery where possible, while
-S-values remain JAX arrays.
+S-values remain JAX arrays. Dictionary values are assembled in the port-pair
+order recorded during analysis. A different insertion order is allowed, and a
+changed set of port pairs raises `ValueError`.
 
 Batch values broadcast to the joint NumPy/JAX-compatible batch shape, are flattened
 for solving, then reshaped back. Complementary `(N, 1)` and `(1, M)` sweeps yield

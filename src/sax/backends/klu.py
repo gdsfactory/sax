@@ -134,8 +134,14 @@ def analyze_circuit_klu(
     port_map = {k: i for i, k in enumerate(ports)}
 
     idx, Si, Sj, instance_ports = 0, [], [], {}
+    instance_port_pairs = {}
     for name, instance in analyzed_instances.items():
         si, sj, _, ports_map = sax.scoo(instance)
+        names_by_index = {index: port for port, index in ports_map.items()}
+        instance_port_pairs[name] = tuple(
+            (names_by_index[input_index], names_by_index[output_index])
+            for output_index, input_index in zip(si.tolist(), sj.tolist(), strict=True)
+        )
         Si.append(si + idx)
         Sj.append(sj + idx)
         instance_ports.update({f"{name},{p}": i + idx for p, i in ports_map.items()})
@@ -192,7 +198,7 @@ def analyze_circuit_klu(
         Cextj,
         I_CSi,
         I_CSj,
-        tuple((k, v[1]) for k, v in analyzed_instances.items()),
+        tuple(instance_port_pairs.items()),
         tuple(port_map),
         symbolic,
     )
@@ -256,19 +262,28 @@ def evaluate_circuit_klu(
         Cextj,
         I_CSi,
         I_CSj,
-        dummy_pms,
+        instance_port_pairs,
         port_map,
         symbolic,
     ) = analyzed
 
-    idx = 0
     Sx = []
     batch_shape = ()
-    for name, _ in dummy_pms:
-        _, _, sx, ports_map = sax.scoo(instances[name])
+    for name, port_pairs in instance_port_pairs:
+        instance = instances[name]
+        if isinstance(instance, dict):
+            if len(instance) != len(port_pairs) or instance.keys() != set(port_pairs):
+                msg = (
+                    f"Instance {name!r} changed its S-parameter port pairs "
+                    "after KLU analysis"
+                )
+                raise ValueError(msg)
+            values = [instance[pair] for pair in port_pairs]
+            sx = jnp.stack(jnp.broadcast_arrays(*values), -1)
+        else:
+            _, _, sx, _ = sax.scoo(instance)
         Sx.append(sx)
         batch_shape = jnp.broadcast_shapes(batch_shape, sx.shape[:-1])
-        idx += len(ports_map)
 
     Sx = jnp.concatenate(
         [jnp.broadcast_to(sx, (*batch_shape, sx.shape[-1])) for sx in Sx], -1
