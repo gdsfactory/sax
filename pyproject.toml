@@ -197,3 +197,4 @@ convention = "google"
 
 [tool.setuptools.packages.find]
 where = ["src"]
+include = ["sax", "sax.*"]
