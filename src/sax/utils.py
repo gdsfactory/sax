@@ -1020,9 +1020,12 @@ def _replace_kwargs(func: Callable, **kwargs: Any) -> None:  # noqa: ANN401
 
 
 def _numpyfy(obj: Any) -> Any:  # noqa: ANN401
-    if not isinstance(obj, dict):
-        return np.asarray(obj)
-    return {k: _numpyfy(v) for k, v in obj.items()}
+    if isinstance(obj, dict):
+        return {key: _numpyfy(value) for key, value in obj.items()}
+    array = np.asarray(obj)
+    if array.ndim == 0:
+        return array.item()
+    return np.ascontiguousarray(array)
 
 
 def _get_port_idx_combos(s: str) -> tuple[int, int]:
