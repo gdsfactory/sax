@@ -121,6 +121,24 @@ plt.show()
 Those are the basics. For more info, check out the **full**
 [SAX Quick Start page](https://gdsfactory.github.io/sax/nbs/examples/01_quick_start) or the rest of the [Documentation](https://gdsfactory.github.io/sax).
 
+## Mapping recursive netlist variants to analytical models
+
+Recursive layout exports may use distinct component names for different
+parameterizations, for example `coupler` and `coupler2`. SAX looks up the
+component name as exported. If there is a sub-netlist for a name and no
+registered model for it, SAX builds the sub-netlist.
+
+Register the analytical callable for each exported name that should use it:
+
+```python
+models = {**pdk_models, "coupler2": pdk_models["coupler"]}
+model, info = sax.circuit(recursive_netlist, models=models)
+```
+
+Aliases share the callable. Each instance still supplies its own settings.
+Use the aliases from your export so a numbered name for a different
+component keeps its own model.
+
 ## Installation
 
 SAX requires Python >=3.11. Install it with pip:
