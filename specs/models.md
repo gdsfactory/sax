@@ -87,9 +87,12 @@ permittivity/impedance/thickness/propagation helpers.
   **meters** and propagation constant in **1/m**.
 - CPW/microstrip models use `o1`, `o2`, reshape results to the supplied frequency
   shape, and produce equal forward/reverse transmission and equal reflections.
-- `ep_r`, `ep_eff`, and `tand` are real dielectric inputs. Complex inputs are
-  rejected, including complex dtype with zero imaginary part. Use real `tand`
-  to express dielectric loss rather than an imaginary permittivity.
+- `tand` is a real loss tangent (complex raises `TypeError`). `ep_r` and
+  `ep_eff` may be real or complex (scalar or frequency-dependent array) with
+  `eps = eps' - 1j*eps''` (loss = negative imaginary part). Concrete values with
+  a positive imaginary part, or complex `ep_r`/`ep_eff` with nonzero `tand`,
+  raise `ValueError`; these checks live in a non-jitted wrapper and are skipped
+  for traced arguments. Real input follows the unchanged real code path.
 - `propagation_constant` returns `alpha_d + 1j*beta`, with
   `beta = 2*pi*f*sqrt(ep_eff)/C_M_S`. Its vacuum-substrate special case suppresses
   dielectric attenuation when `ep_r` is effectively 1.
@@ -105,8 +108,8 @@ Tests: [`test_rf_models.py`](../src/tests/test_rf_models.py),
 [`test_rf_cpw.py`](../src/tests/test_rf_cpw.py),
 [`test_rf_microstrip.py`](../src/tests/test_rf_microstrip.py), and
 [`test_rf_dielectric_inputs.py`](../src/tests/test_rf_dielectric_inputs.py).
-These cover formulas/limits, frequency shapes, selected JIT paths, dielectric
-rejection, attenuation, matching, and selected passivity/reciprocity properties.
+These cover formulas/limits, frequency shapes, selected JIT paths, complex and
+frequency-dependent permittivity, dielectric input checks, attenuation, matching, and selected passivity/reciprocity properties.
 
 ## Constants and helpers
 

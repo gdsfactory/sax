@@ -14,6 +14,17 @@ The quasi-static CPW analysis follows the conformal-mapping approach described b
 
 The microstrip analysis uses the Hammerstad-Jensen closed-form expressions for effective permittivity and characteristic impedance, as presented in Pozar (ch. 3, §3.8).
 
+### Dielectric loss and complex permittivity
+
+Dielectric loss can be given in two (mutually exclusive) ways:
+
+- a real relative permittivity `ep_r` together with a real loss tangent `tand`, or
+- a complex relative permittivity `ep_r = ep' - 1j * ep''` with `tand=0`.
+
+The complex permittivity may also be an array with the shape of `f`, which describes a frequency-dependent (dispersive) substrate, e.g. a Debye model. The sign convention matches the propagation constant `gamma = alpha + j beta`, so a lossy dielectric has a *negative* imaginary part of `ep_r`. The effective permittivity, characteristic impedance (which then becomes complex) and propagation constant follow from the same conformal-mapping or Hammerstad-Jensen expressions evaluated with the complex value. The geometry is always real, and real inputs give exactly the same results as before.
+
+A positive imaginary part (gain), or a complex permittivity combined with a nonzero `tand` (the loss would be counted twice), raises a `ValueError`. These value checks only run on concrete inputs; inside `jax.jit`, `jax.grad` or a compiled circuit the values are unknown and the checks are skipped.
+
 ### General
 
 The ABCD-to-S-parameter conversion is the standard microwave-network relation from Pozar (ch. 4).
