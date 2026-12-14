@@ -4,20 +4,40 @@ This module provides generic RF components and JAX-jittable functions for
 computing the characteristic impedance, effective permittivity, and
 propagation constant of coplanar waveguides and microstrip lines.
 
-Dielectric parameters ``ep_r``, ``ep_eff``, and ``tand`` must be real.
-Complex inputs raise ``TypeError``; specify dielectric loss using a real
-``tand`` together with real permittivity.
+Dielectric loss can be specified in two ways, which must not be combined:
+
+* a real loss tangent ``tand`` together with a real permittivity ``ep_r``, or
+* a complex permittivity ``ep_r`` (scalar, or an array for a
+  frequency-dependent permittivity) with ``tand=0``.
+
+The complex permittivity convention is
+$\varepsilon = \varepsilon' - j\varepsilon''$ (matching the
+$e^{+j\omega t}$ convention used for the propagation constant
+$\gamma = \alpha + j\beta$), so a lossy dielectric has a *negative*
+imaginary part. A positive imaginary part (gain) raises ``ValueError``,
+and so does a complex ``ep_r`` or ``ep_eff`` combined with a nonzero
+``tand``, because the loss would be counted twice. ``tand`` itself must be
+real (a complex ``tand`` raises ``TypeError``). Geometry is always real.
+
+These value checks need concrete inputs. Inside a traced computation
+(``jax.jit``, ``jax.grad``, ``jax.vmap``, or a compiled ``sax.circuit``) the
+values are unknown, so the checks are skipped; the caller is then responsible
+for the sign convention.
 
 Note:
     Some models in this module use the ``jaxellip`` package, which is a
     required SAX dependency.
 """
 
+import inspect
 import typing
-from functools import partial
+from collections.abc import Callable
+from functools import partial, wraps
 
 import jax
 import jax.numpy as jnp
+import numpy as np
+from jax.core import Tracer
 
 import sax
 from sax.constants import C_M_S, DEFAULT_FREQUENCY
@@ -476,20 +496,109 @@ def ellipk_ratio(m: sax.FloatArrayLike) -> jax.Array:
     return jaxellip.ellipk(m_arr) / jaxellip.ellipk(1 - m_arr)
 
 
-def _as_real_dielectric(value: sax.FloatArrayLike, name: str) -> jax.Array:
-    """Reject complex dielectric inputs before converting to a real array."""
+def _as_real_loss_tangent(value: sax.FloatArrayLike, name: str) -> jax.Array:
+    """Reject complex loss tangents before converting to a real array."""
     if jnp.iscomplexobj(value):
-        msg = f"{name} must be real; use a real tand to specify dielectric loss"
+        msg = (
+            f"{name} must be real; for a complex permittivity pass "
+            "ep_r = ep' - 1j*ep'' together with tand=0"
+        )
         raise TypeError(msg)
     return jnp.asarray(value, dtype=float)
 
 
+def _as_dielectric(value: sax.ComplexArrayLike) -> jax.Array:
+    """Convert a permittivity to an array, keeping complex values complex.
+
+    Real input is converted to ``float`` exactly as before complex permittivity
+    was supported, so real results are unchanged.
+    """
+    if jnp.iscomplexobj(value):
+        return jnp.asarray(value, dtype=complex)
+    return jnp.asarray(value, dtype=float)
+
+
+def _is_concrete(value: object) -> bool:
+    return not isinstance(value, Tracer)
+
+
+def _check_dielectric_arguments(
+    arguments: dict[str, object], dielectric: tuple[str, ...]
+) -> None:
+    """Validate the value-dependent rules for complex permittivities.
+
+    Only concrete (non-traced) values can be inspected; traced values are
+    skipped.
+    """
+    complex_names = []
+    for name in dielectric:
+        value = arguments.get(name)
+        if value is None or not jnp.iscomplexobj(value):
+            continue
+        complex_names.append(name)
+        if _is_concrete(value) and np.any(np.imag(np.asarray(value)) > 0):
+            msg = (
+                f"{name} has a positive imaginary part (gain). Use the "
+                "convention eps = eps' - 1j*eps'' with a non-positive "
+                "imaginary part for a lossy dielectric."
+            )
+            raise ValueError(msg)
+
+    tand = arguments.get("tand")
+    if (
+        complex_names
+        and tand is not None
+        and _is_concrete(tand)
+        and not jnp.iscomplexobj(tand)
+        and np.any(np.asarray(tand) != 0)
+    ):
+        names = " and ".join(complex_names)
+        msg = (
+            f"complex {names} combined with a nonzero tand: the dielectric "
+            "loss would be counted twice. Either use a complex permittivity "
+            "with tand=0, or a real permittivity with a real tand."
+        )
+        raise ValueError(msg)
+
+
+_P = typing.ParamSpec("_P")
+_R = typing.TypeVar("_R")
+
+
+def _checked_dielectric(
+    *dielectric: str,
+) -> Callable[[Callable[_P, _R]], Callable[_P, _R]]:
+    """Run the complex-permittivity value checks before calling a jitted function.
+
+    The decorated functions are jitted, so inside them every argument is a
+    tracer and values cannot be inspected. This wrapper sees the concrete
+    arguments of the outermost call (and does nothing for traced arguments).
+    """
+
+    def decorator(jitted: Callable[_P, _R]) -> Callable[_P, _R]:
+        signature = inspect.signature(jitted)
+
+        @wraps(jitted)
+        def wrapper(*args: _P.args, **kwargs: _P.kwargs) -> _R:
+            try:
+                arguments = signature.bind_partial(*args, **kwargs).arguments
+            except TypeError:
+                arguments = {}  # let the jitted function report the bad call
+            _check_dielectric_arguments(arguments, dielectric)
+            return jitted(*args, **kwargs)
+
+        return wrapper
+
+    return decorator
+
+
+@_checked_dielectric("ep_r")
 @partial(jax.jit, inline=True)
 def cpw_epsilon_eff(
     w: sax.FloatArrayLike,
     s: sax.FloatArrayLike,
     h: sax.FloatArrayLike,
-    ep_r: sax.FloatArrayLike,
+    ep_r: sax.ComplexArrayLike,
 ) -> jax.Array:
     r"""Effective permittivity of a CPW on a finite-height substrate.
 
@@ -513,26 +622,30 @@ def cpw_epsilon_eff(
         w: Centre-conductor width (m).
         s: Gap to ground plane (m).
         h: Substrate height (m).
-        ep_r: Relative permittivity of the substrate.
+        ep_r: Relative permittivity of the substrate. May be complex
+            (``ep' - 1j*ep''`` with ``ep'' >= 0`` for loss) and/or an array
+            (frequency-dependent permittivity); the result is then complex
+            with the same convention. The geometry is real.
 
     Returns:
-        Effective permittivity (dimensionless).
+        Effective permittivity (dimensionless); complex if ``ep_r`` is.
     """
     w = jnp.asarray(w, dtype=float)
     s = jnp.asarray(s, dtype=float)
     h = jnp.asarray(h, dtype=float)
-    ep_r = _as_real_dielectric(ep_r, "ep_r")
+    ep_r = _as_dielectric(ep_r)
     k0 = w / (w + 2.0 * s)
     k1 = jnp.sinh(jnp.pi * w / (4.0 * h)) / jnp.sinh(jnp.pi * (w + 2.0 * s) / (4.0 * h))
     q1 = ellipk_ratio(k1**2) / ellipk_ratio(k0**2)
     return 1.0 + q1 * (ep_r - 1.0) / 2.0
 
 
+@_checked_dielectric("ep_eff")
 @partial(jax.jit, inline=True)
 def cpw_z0(
     w: sax.FloatArrayLike,
     s: sax.FloatArrayLike,
-    ep_eff: sax.FloatArrayLike,
+    ep_eff: sax.ComplexArrayLike,
 ) -> jax.Array:
     r"""Characteristic impedance of a CPW.
 
@@ -548,24 +661,26 @@ def cpw_z0(
     Args:
         w: Centre-conductor width (m).
         s: Gap to ground plane (m).
-        ep_eff: Effective permittivity (see :func:`cpw_epsilon_eff`).
+        ep_eff: Effective permittivity (see :func:`cpw_epsilon_eff`). May be
+            complex (``ep' - 1j*ep''``, ``ep'' >= 0``) and/or an array.
 
     Returns:
-        Characteristic impedance (Ω).
+        Characteristic impedance (Ω); complex if ``ep_eff`` is.
     """
     w = jnp.asarray(w, dtype=float)
     s = jnp.asarray(s, dtype=float)
-    ep_eff = _as_real_dielectric(ep_eff, "ep_eff")
+    ep_eff = _as_dielectric(ep_eff)
     k0 = w / (w + 2.0 * s)
     return 30.0 * jnp.pi / (jnp.sqrt(ep_eff) * ellipk_ratio(k0**2))
 
 
+@_checked_dielectric("ep_eff")
 @partial(jax.jit, inline=True)
 def cpw_thickness_correction(
     w: sax.FloatArrayLike,
     s: sax.FloatArrayLike,
     t: sax.FloatArrayLike,
-    ep_eff: sax.FloatArrayLike,
+    ep_eff: sax.ComplexArrayLike,
 ) -> tuple[typing.Any, typing.Any]:
     r"""Apply conductor thickness correction to CPW ε_eff and Z₀.
 
@@ -595,16 +710,17 @@ def cpw_thickness_correction(
         w: Centre-conductor width (m).
         s: Gap to ground plane (m).
         t: Conductor thickness (m).
-        ep_eff: Uncorrected effective permittivity.
+        ep_eff: Uncorrected effective permittivity. May be complex
+            (``ep' - 1j*ep''``, ``ep'' >= 0``) and/or an array.
 
     Returns:
         ``(ep_eff_t, z0_t)`` — thickness-corrected effective permittivity
-        and characteristic impedance (Ω).
+        and characteristic impedance (Ω); both complex if ``ep_eff`` is.
     """
     w = jnp.asarray(w, dtype=float)
     s = jnp.asarray(s, dtype=float)
     t = jnp.asarray(t, dtype=float)
-    ep_eff = _as_real_dielectric(ep_eff, "ep_eff")
+    ep_eff = _as_dielectric(ep_eff)
 
     k0 = w / (w + 2.0 * s)
     q0 = ellipk_ratio(k0**2)
@@ -624,11 +740,12 @@ def cpw_thickness_correction(
     return ep_eff_t, z0_t
 
 
+@_checked_dielectric("ep_r")
 @partial(jax.jit, inline=True)
 def microstrip_epsilon_eff(
     w: sax.FloatArrayLike,
     h: sax.FloatArrayLike,
-    ep_r: sax.FloatArrayLike,
+    ep_r: sax.ComplexArrayLike,
 ) -> jax.Array:
     r"""Effective permittivity of a microstrip line.
 
@@ -649,14 +766,17 @@ def microstrip_epsilon_eff(
     Args:
         w: Strip width (m).
         h: Substrate height (m).
-        ep_r: Relative permittivity of the substrate.
+        ep_r: Relative permittivity of the substrate. May be complex
+            (``ep' - 1j*ep''`` with ``ep'' >= 0`` for loss) and/or an array
+            (frequency-dependent permittivity); the result is then complex
+            with the same convention. The geometry is real.
 
     Returns:
-        Effective permittivity (dimensionless).
+        Effective permittivity (dimensionless); complex if ``ep_r`` is.
     """
     w = jnp.asarray(w, dtype=float)
     h = jnp.asarray(h, dtype=float)
-    ep_r = _as_real_dielectric(ep_r, "ep_r")
+    ep_r = _as_dielectric(ep_r)
 
     u = w / h
     f_u = 1.0 / jnp.sqrt(1.0 + 12.0 / u)
@@ -667,11 +787,12 @@ def microstrip_epsilon_eff(
     return (ep_r + 1.0) / 2.0 + (ep_r - 1.0) / 2.0 * f_u
 
 
+@_checked_dielectric("ep_eff")
 @partial(jax.jit, inline=True)
 def microstrip_z0(
     w: sax.FloatArrayLike,
     h: sax.FloatArrayLike,
-    ep_eff: sax.FloatArrayLike,
+    ep_eff: sax.ComplexArrayLike,
 ) -> jax.Array:
     r"""Characteristic impedance of a microstrip line.
 
@@ -703,13 +824,14 @@ def microstrip_z0(
         w: Strip width (m).
         h: Substrate height (m).
         ep_eff: Effective permittivity (see :func:`microstrip_epsilon_eff`).
+            May be complex (``ep' - 1j*ep''``, ``ep'' >= 0``) and/or an array.
 
     Returns:
-        Characteristic impedance (Ω).
+        Characteristic impedance (Ω); complex if ``ep_eff`` is.
     """
     w = jnp.asarray(w, dtype=float)
     h = jnp.asarray(h, dtype=float)
-    ep_eff = _as_real_dielectric(ep_eff, "ep_eff")
+    ep_eff = _as_dielectric(ep_eff)
 
     u = w / h
     z_narrow = (60.0 / jnp.sqrt(ep_eff)) * jnp.log(8.0 / u + u / 4.0)
@@ -720,13 +842,14 @@ def microstrip_z0(
     return jnp.where(u <= 1.0, z_narrow, z_wide)
 
 
+@_checked_dielectric("ep_r", "ep_eff")
 @partial(jax.jit, inline=True)
 def microstrip_thickness_correction(
     w: sax.FloatArrayLike,
     h: sax.FloatArrayLike,
     t: sax.FloatArrayLike,
-    ep_r: sax.FloatArrayLike,
-    ep_eff: sax.FloatArrayLike,
+    ep_r: sax.ComplexArrayLike,
+    ep_eff: sax.ComplexArrayLike,
 ) -> tuple[jax.Array, jax.Array, jax.Array]:
     r"""Conductor thickness correction for a microstrip line.
 
@@ -758,19 +881,22 @@ def microstrip_thickness_correction(
         w: Strip width (m).
         h: Substrate height (m).
         t: Conductor thickness (m).
-        ep_r: Relative permittivity of the substrate.
-        ep_eff: Uncorrected effective permittivity.
+        ep_r: Relative permittivity of the substrate. May be complex
+            (``ep' - 1j*ep''``, ``ep'' >= 0``) and/or an array.
+        ep_eff: Uncorrected effective permittivity. May be complex
+            (``ep' - 1j*ep''``, ``ep'' >= 0``) and/or an array.
 
     Returns:
         ``(w_eff, ep_eff_t, z0_t)`` — effective width (m),
         thickness-corrected effective permittivity,
-        and characteristic impedance (Ω).
+        and characteristic impedance (Ω). The last two are complex if
+        the permittivities are.
     """
     w = jnp.asarray(w, dtype=float)
     h = jnp.asarray(h, dtype=float)
     t = jnp.asarray(t, dtype=float)
-    ep_r = _as_real_dielectric(ep_r, "ep_r")
-    ep_eff = _as_real_dielectric(ep_eff, "ep_eff")
+    ep_r = _as_dielectric(ep_r)
+    ep_eff = _as_dielectric(ep_eff)
 
     term = jnp.sqrt((t / h) ** 2 + (t / (w * jnp.pi + 1.1 * t * jnp.pi)) ** 2)
     term_safe = jnp.where(term < 1e-15, 1.0, term)
@@ -786,12 +912,13 @@ def microstrip_thickness_correction(
     return w_eff, ep_eff_t, z0_t
 
 
+@_checked_dielectric("ep_eff", "ep_r")
 @partial(jax.jit, inline=True)
 def propagation_constant(
     f: sax.FloatArrayLike,
-    ep_eff: sax.FloatArrayLike,
+    ep_eff: sax.ComplexArrayLike,
     tand: sax.FloatArrayLike = 0.0,
-    ep_r: sax.FloatArrayLike = 1.0,
+    ep_r: sax.ComplexArrayLike = 1.0,
 ) -> jax.Array:
     r"""Complex propagation constant of a quasi-TEM transmission line.
 
@@ -830,25 +957,39 @@ def propagation_constant(
 
 
 
-    For a superconducting line ($\tan\delta = 0$) the propagation
-    is purely imaginary: $\gamma = j\beta$.
+    For a superconducting line ($\tan\delta = 0$) with a real
+    $\varepsilon_{\mathrm{eff}}$ the propagation is purely imaginary:
+    $\gamma = j\beta$.
+
+    **Complex permittivity.** Instead of ``tand``, the dielectric loss can be
+    carried by a complex ``ep_eff`` (from a complex ``ep_r``, see
+    :func:`cpw_epsilon_eff`), with the convention
+    $\varepsilon = \varepsilon' - j\varepsilon''$. Then ``tand`` must be 0 and
+    $\gamma = j\,(2\pi f/C_M_S)\sqrt{\varepsilon_{\mathrm{eff}}}$ is evaluated
+    with the principal square root, so $\alpha = \mathrm{Re}\,\gamma \ge 0$ for
+    $\varepsilon'' \ge 0$. ``ep_eff`` and ``ep_r`` may be arrays with the same
+    shape as ``f`` (frequency-dependent permittivity). A complex ``ep_eff`` or
+    ``ep_r`` together with a nonzero ``tand`` raises ``ValueError`` (the loss
+    would be counted twice), as does a positive imaginary part (gain).
 
     References:
         Pozar, §3.8
 
     Args:
         f: Frequency (Hz).
-        ep_eff: Effective permittivity.
-        tand: Real dielectric loss tangent (default 0 — lossless).
+        ep_eff: Effective permittivity. May be complex.
+        tand: Real dielectric loss tangent (default 0 — lossless). Must be 0
+            when ``ep_eff`` or ``ep_r`` is complex.
         ep_r: Substrate relative permittivity (only needed when ``tand > 0``).
+            May be complex.
 
     Returns:
         Complex propagation constant $\gamma$ (1/m).
     """
     f = jnp.asarray(f, dtype=float)
-    ep_eff = _as_real_dielectric(ep_eff, "ep_eff")
-    tand = _as_real_dielectric(tand, "tand")
-    ep_r = _as_real_dielectric(ep_r, "ep_r")
+    ep_eff = _as_dielectric(ep_eff)
+    tand = _as_real_loss_tangent(tand, "tand")
+    ep_r = _as_dielectric(ep_r)
 
     beta = 2.0 * jnp.pi * f * jnp.sqrt(ep_eff) / C_M_S
 
@@ -942,6 +1083,7 @@ def transmission_line_s_params(
     return s11, s21
 
 
+@_checked_dielectric("ep_r")
 @partial(jax.jit, inline=True)
 def coplanar_waveguide(
     f: sax.FloatArrayLike = DEFAULT_FREQUENCY,
@@ -950,8 +1092,8 @@ def coplanar_waveguide(
     gap: sax.FloatLike = 5.0,
     thickness: sax.FloatLike = 0.0,
     substrate_thickness: sax.FloatLike = 500.0,
-    ep_r: sax.FloatLike = 11.45,
-    tand: sax.FloatLike = 0.0,
+    ep_r: sax.ComplexArrayLike = 11.45,
+    tand: sax.FloatArrayLike = 0.0,
 ) -> sax.SDict:
     r"""S-parameter model for a straight coplanar waveguide.
 
@@ -972,8 +1114,14 @@ def coplanar_waveguide(
         gap: Gap between centre conductor and ground plane in µm
         thickness: Conductor thickness in µm
         substrate_thickness: Substrate height in µm
-        ep_r: Real relative permittivity of the substrate
-        tand: Real dielectric loss tangent
+        ep_r: Relative permittivity of the substrate. Either real (with the
+            loss given by ``tand``) or complex ``ep' - 1j*ep''`` with
+            ``ep'' >= 0`` carrying the loss itself. May be an array with the
+            shape of ``f`` for a frequency-dependent permittivity.
+        tand: Real dielectric loss tangent. Must be 0 when ``ep_r`` is
+            complex (``ValueError`` otherwise: the loss would be counted
+            twice). A positive imaginary part of ``ep_r`` (gain) also raises
+            ``ValueError``.
 
     Returns:
         sax.SDict: S-parameters dictionary
@@ -1004,6 +1152,7 @@ def coplanar_waveguide(
     return sax.reciprocal(sdict)
 
 
+@_checked_dielectric("ep_r")
 @partial(jax.jit, inline=True)
 def microstrip(
     f: sax.FloatArrayLike = DEFAULT_FREQUENCY,
@@ -1011,8 +1160,8 @@ def microstrip(
     width: sax.FloatLike = 10.0,
     substrate_thickness: sax.FloatLike = 500.0,
     thickness: sax.FloatLike = 0.2,
-    ep_r: sax.FloatLike = 11.45,
-    tand: sax.FloatLike = 0.0,
+    ep_r: sax.ComplexArrayLike = 11.45,
+    tand: sax.FloatArrayLike = 0.0,
 ) -> sax.SDict:
     r"""S-parameter model for a straight microstrip transmission line.
 
@@ -1033,8 +1182,15 @@ def microstrip(
         width: Strip width in µm.
         substrate_thickness: Substrate height in µm.
         thickness: Conductor thickness in µm (default 0.2 µm = 200 nm).
-        ep_r: Real relative permittivity of the substrate (default 11.45 for Si).
-        tand: Real dielectric loss tangent (default 0 — lossless).
+        ep_r: Relative permittivity of the substrate (default 11.45 for Si).
+            Either real (with the loss given by ``tand``) or complex
+            ``ep' - 1j*ep''`` with ``ep'' >= 0`` carrying the loss itself.
+            May be an array with the shape of ``f`` for a
+            frequency-dependent permittivity.
+        tand: Real dielectric loss tangent (default 0 — lossless). Must be 0
+            when ``ep_r`` is complex (``ValueError`` otherwise: the loss
+            would be counted twice). A positive imaginary part of ``ep_r``
+            (gain) also raises ``ValueError``.
 
     Returns:
         sax.SDict: S-parameters dictionary.
