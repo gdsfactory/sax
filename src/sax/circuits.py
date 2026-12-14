@@ -16,9 +16,11 @@ import sax
 from .backends import circuit_backends
 from .models.probes import ideal_probe
 from .netlists import (
+    ConnectionModels,
     _connections_to_nets,
     expand_probes,
     extract_port_probes,
+    insert_connection_models,
     remove_unused_instances,
 )
 from .netlists import netlist as into_recnet
@@ -50,6 +52,7 @@ def circuit(
     ignore_impossible_connections: bool = False,
     probes: dict[str, str] | None = None,
     on_internal_port: Literal["warn", "ignore", "as_probes"] = "warn",
+    connection_models: ConnectionModels | None = None,
 ) -> tuple[sax.SDictModel, sax.CircuitInfo]: ...
 
 
@@ -64,6 +67,7 @@ def circuit(
     ignore_impossible_connections: bool = False,
     probes: dict[str, str] | None = None,
     on_internal_port: Literal["warn", "ignore", "as_probes"] = "warn",
+    connection_models: ConnectionModels | None = None,
 ) -> tuple[sax.SDictModel, sax.CircuitInfo]: ...
 
 
@@ -78,6 +82,7 @@ def circuit(
     ignore_impossible_connections: bool = False,
     probes: dict[str, str] | None = None,
     on_internal_port: Literal["warn", "ignore", "as_probes"] = "warn",
+    connection_models: ConnectionModels | None = None,
 ) -> tuple[sax.SDenseModel, sax.CircuitInfo]: ...
 
 
@@ -92,6 +97,7 @@ def circuit(
     ignore_impossible_connections: bool = False,
     probes: dict[str, str] | None = None,
     on_internal_port: Literal["warn", "ignore", "as_probes"] = "warn",
+    connection_models: ConnectionModels | None = None,
 ) -> tuple[sax.SCooModel, sax.CircuitInfo]: ...
 
 
@@ -105,6 +111,7 @@ def circuit(
     ignore_impossible_connections: bool = False,
     probes: dict[str, str] | None = None,
     on_internal_port: Literal["warn", "ignore", "as_probes"] = "warn",
+    connection_models: ConnectionModels | None = None,
 ) -> tuple[sax.Model, sax.CircuitInfo]:
     """Create a circuit function for a given netlist.
 
@@ -134,6 +141,25 @@ def circuit(
             connection nodes. ``"warn"`` (default) drops them with a warning,
             ``"ignore"`` drops them silently, ``"as_probes"`` converts them
             to measurement probes (legacy behaviour).
+        connection_models: Optional models for the interfaces between connected
+            components. By default connections are ideal (100% transmission, no
+            reflection). Either a mapping
+            ``{(component1, port1, component2, port2): model}`` (use
+            `sax.required_connection_models` to list the possible keys) or a
+            callable ``(inst1, port1, inst2, port2, netlist) -> model | None``.
+            Each matching connection ``A,p <-> B,q`` becomes
+            ``A,p <-> X,in0`` and ``X,out0 <-> B,q`` for a new length-0 2-port
+            instance ``X`` (the model's two ports in natural sort order; ``in0`` /
+            ``out0`` or ``o1`` / ``o2`` for the default models). With a mapping,
+            components are the component names used in the netlist, and a key
+            matches in both orders (the 2-port is then flipped). With a callable,
+            ``inst1``/``inst2`` are instance names, ``netlist`` is the flat
+            netlist of that level, and the first port of the returned model faces
+            ``inst1``. All levels of a recursive netlist are patched. Settings
+            of a connection model can be overridden through the generated
+            instance names (``_connection_0``, ...) or globally, like any other
+            model. See `sax.models.connection_mismatch` for a ready-made model.
+            Defaults to None.
 
     Returns:
         Tuple containing:
@@ -179,6 +205,14 @@ def circuit(
     )
     patch_netlist_array_instances(recnet)
     recnet = sax.into[sax.RecursiveNetlist](recnet)
+    if connection_models is not None:
+        # before probes, so that probes keep observing the original instance ports
+        recnet, connection_model_models = insert_connection_models(
+            recnet,
+            connection_models,
+            taken_names={*(models or {}), *instance_models},
+        )
+        models = {**(models or {}), **connection_model_models}
     recnet, auto_probes = extract_port_probes(recnet, on_internal_port)
     if auto_probes:
         probes = {**(probes or {}), **auto_probes}

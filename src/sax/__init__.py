@@ -183,6 +183,7 @@ from .multimode import (
 from .netlists import (
     flatten_netlist,
     netlist,
+    required_connection_models,
 )
 from .circuits import (
     circuit,
@@ -393,6 +394,7 @@ __all__ = [  # noqa: RUF022
     "rename_params",
     "rename_ports",
     "replace_kwargs",
+    "required_connection_models",
     "same_args_as",
     "scoo",
     "sdense",
