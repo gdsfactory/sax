@@ -64,6 +64,21 @@ Instance renaming updates both wiring formats without mutating input. Flattening
 is not a general hierarchical placement/settings composition API.
 Regression tests: `src/tests/test_netlist_transforms.py`.
 
+## Connection models
+
+By default every connection is ideal. `circuit(..., connection_models=...)` takes a
+mapping `{(component1, port1, component2, port2): model}` or a callable
+`(inst1, port1, inst2, port2, netlist) -> model | None`. Before probes are expanded,
+each matching connection `A,p <-> B,q` at every level of the recursive netlist
+becomes `A,p <-> X,first` and `X,second <-> B,q`. `X` is a new instance
+`_connection_<n>` of component `_connection_model_<n>`, a length-0 2-port; `first`
+and `second` are the model's two ports in natural sort order. Mapping keys use
+component names and match in either order; a reversed match flips the 2-port.
+Callables get instance names and the level's flat netlist, and the model's first
+port faces `inst1`. Unmatched connections, and calls without `connection_models`,
+are unchanged. `sax.required_connection_models` lists the distinct keys of a
+netlist.
+
 ## Evaluation and settings precedence
 
 Backend discovery evaluates component models with defaults, so defaults must be

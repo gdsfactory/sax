@@ -108,6 +108,13 @@ Tests: [`test_rf_models.py`](../src/tests/test_rf_models.py),
 These cover formulas/limits, frequency shapes, selected JIT paths, dielectric
 rejection, attenuation, matching, and selected passivity/reciprocity properties.
 
+- `connection_mismatch(z1, z2)` is a length-0 2-port between two reference
+  impedances (or `1/neff`), with power waves (Kurokawa, the `skrf` default):
+  `S11 = (z2 - z1*)/(z1 + z2)`, `S22 = (z1 - z2*)/(z1 + z2)`,
+  `S21 = S12 = 2*sqrt(Re z1 * Re z2)/(z1 + z2)`. Lossless for positive real parts;
+  for real impedances it is the textbook mismatch. Two equal complex references are
+  not ideal under power waves.
+
 ## Constants and helpers
 
 [`constants.py`](../src/sax/constants.py) defines `C_M_S=299792458`,

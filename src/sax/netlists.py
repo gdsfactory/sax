@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import warnings
+from collections.abc import Callable, Collection, Mapping
 from copy import deepcopy
-from typing import Literal, cast, overload
+from typing import Any, Literal, TypeAlias, cast, overload
 
 import networkx as nx
 from natsort import natsorted
@@ -16,7 +17,18 @@ __all__ = [  # noqa: RUF022
     "flatten_netlist",
     "expand_probes",
     "extract_port_probes",
+    "insert_connection_models",
+    "required_connection_models",
 ]
+
+ConnectionModelKey: TypeAlias = tuple[str, str, str, str]
+"""``(component1, port1, component2, port2)`` of a connection."""
+
+ConnectionModels: TypeAlias = (
+    Mapping[ConnectionModelKey, Callable[..., Any]] | Callable[..., Any]
+)
+"""Connection models: a mapping keyed by `ConnectionModelKey` or a callable
+``(inst1, port1, inst2, port2, netlist) -> model | None``."""
 
 
 def netlist(
@@ -792,3 +804,275 @@ def extract_port_probes(
 
     net["ports"] = ports
     return net, probes
+
+
+_into_recnet = netlist
+
+
+def _split_instance_port(instance_port: str) -> tuple[str, str] | None:
+    instance, sep, port = instance_port.partition(",")
+    return (instance, port) if sep else None
+
+
+def _component_of(instances: sax.Instances, instance_name: str) -> str | None:
+    inst = instances.get(instance_name)
+    if inst is None:  # array element such as "name<0.1>"
+        inst = instances.get(instance_name.split("<", maxsplit=1)[0])
+    return None if inst is None else inst["component"]
+
+
+def _connection_pairs(flatnet: sax.Netlist) -> list[tuple[str, str]]:
+    pairs = list(flatnet.get("connections", {}).items())
+    return pairs + [(n["p1"], n["p2"]) for n in flatnet.get("nets", [])]
+
+
+def _component_ports(flatnet: sax.Netlist) -> list[ConnectionModelKey]:
+    """The ``(component, port, component, port)`` of every connection in a level."""
+    instances = flatnet["instances"]
+    keys: list[ConnectionModelKey] = []
+    for p, q in _connection_pairs(flatnet):
+        ep, eq = _split_instance_port(p), _split_instance_port(q)
+        if ep is None or eq is None:
+            continue
+        c1, c2 = _component_of(instances, ep[0]), _component_of(instances, eq[0])
+        if c1 is not None and c2 is not None:
+            keys.append((c1, ep[1], c2, eq[1]))
+    return keys
+
+
+def required_connection_models(
+    netlist: sax.AnyNetlist,
+    *,
+    top_level_name: str = "top_level",
+) -> list[ConnectionModelKey]:
+    """Find the connections for which a connection model could be given.
+
+    Every connection ``A,p <-> B,q`` between two instances is reported as
+    ``(component_of_A, p, component_of_B, q)``. Connections that map to the same
+    pair of component ports (in either order) are reported once, in the
+    orientation in which they were found first. All levels of a recursive
+    netlist that are reachable from the top level are included.
+
+    Args:
+        netlist: Flat or recursive netlist.
+        top_level_name: Name of the top-level circuit of a recursive netlist.
+
+    Returns:
+        The distinct ``(component, port, component, port)`` tuples. These are the
+        keys that `sax.circuit(..., connection_models=...)` matches on.
+
+    Example:
+        ```python
+        netlist = {
+            "instances": {"b": "bend", "c": "coupler", "s": "straight"},
+            "connections": {"b,o2": "c,o1", "c,o3": "s,o1"},
+            "ports": {"in": "b,o1", "out": "s,o2"},
+        }
+        sax.required_connection_models(netlist)
+        # [("bend", "o2", "coupler", "o1"), ("coupler", "o3", "straight", "o1")]
+        ```
+    """
+    recnet = sax.into[sax.RecursiveNetlist](
+        _into_recnet(netlist, top_level_name=top_level_name)
+    )
+    found: list[ConnectionModelKey] = []
+    seen: set[ConnectionModelKey] = set()
+    visited: set[str] = set()
+
+    def visit(level: str) -> None:
+        if level in visited:
+            return
+        visited.add(level)
+        flatnet = recnet[level]
+        for c1, p1, c2, p2 in _component_ports(flatnet):
+            if (c1, p1, c2, p2) not in seen and (c2, p2, c1, p1) not in seen:
+                seen.add((c1, p1, c2, p2))
+                found.append((c1, p1, c2, p2))
+        for inst in flatnet["instances"].values():
+            if inst["component"] in recnet:
+                visit(inst["component"])
+
+    visit(next(iter(recnet)))
+    return found
+
+
+def _connection_model_ports(model: Callable[..., Any]) -> tuple[str, str]:
+    """Return the two ports of a connection model in natural sort order."""
+    ports = list(dict.fromkeys(p.split("@")[0] for p in sax.get_ports(model())))
+    if len(ports) != 2:
+        msg = (
+            "A connection model must be a 2-port model. "
+            f"Got a model with ports {ports}."
+        )
+        raise ValueError(msg)
+    return ports[0], ports[1]
+
+
+def _validate_connection_models(connection_models: ConnectionModels) -> None:
+    if callable(connection_models):
+        return
+    if not isinstance(connection_models, Mapping):
+        msg = (
+            "connection_models should be a mapping "
+            "{(component1, port1, component2, port2): model} or a callable "
+            "(inst1, port1, inst2, port2, netlist) -> model | None. "
+            f"Got: {type(connection_models)}."
+        )
+        raise TypeError(msg)
+    for key, model in connection_models.items():
+        if (
+            not isinstance(key, tuple)
+            or len(key) != 4
+            or not all(isinstance(k, str) for k in key)
+        ):
+            msg = (
+                "connection_models keys should be (component1, port1, component2, "
+                f"port2) tuples of strings. Got: {key!r}."
+            )
+            raise TypeError(msg)
+        if not callable(model):
+            msg = f"The connection model for {key} is not callable. Got: {model!r}."
+            raise TypeError(msg)
+
+
+def insert_connection_models(  # noqa: C901, PLR0915
+    recnet: sax.RecursiveNetlist,
+    connection_models: ConnectionModels,
+    *,
+    taken_names: Collection[str] = (),
+) -> tuple[sax.RecursiveNetlist, sax.Models]:
+    """Patch connection models into a recursive netlist.
+
+    Each connection ``A,p <-> B,q`` for which a connection model is found is
+    replaced by ``A,p <-> X,first`` and ``X,second <-> B,q``, where ``X`` is a new
+    instance of the (2-port) connection model. ``first`` and ``second`` are the two
+    ports of the model in natural sort order (``in0``/``out0``, ``o1``/``o2``, ...).
+    Every level of the recursive netlist is patched; unmatched connections are left
+    untouched. The input is not modified.
+
+    Args:
+        recnet: Normalized recursive netlist.
+        connection_models: Either a mapping from
+            ``(component1, port1, component2, port2)`` to a model or a callable
+            ``(inst1, port1, inst2, port2, netlist) -> model | None``.
+
+            With a mapping, the components are the component names of the
+            instances (the names ``models`` is keyed by). A key matches a
+            connection in both orders; if it matches in reversed order the
+            2-port is flipped, i.e. its first port faces ``component1`` of the
+            key. If both orders are present, the order in which the connection is
+            written wins.
+
+            With a callable, ``inst1``/``inst2`` are instance names (for array
+            elements ``name<column.row>``) and ``netlist`` is the flat netlist
+            of the level the connection is in. The first port of the returned
+            model faces ``inst1``. Returning ``None`` leaves the connection ideal.
+        taken_names: Component names that new model names should not collide with
+            (e.g. the keys of the user-supplied models).
+
+    Returns:
+        The patched recursive netlist and a dictionary with the models of the
+        inserted instances, keyed by their (generated) component names.
+    """
+    _validate_connection_models(connection_models)
+
+    def find(
+        i1: str,
+        p1: str,
+        i2: str,
+        p2: str,
+        c1: str,
+        c2: str,
+        flatnet: sax.Netlist,
+    ) -> tuple[Callable[..., Any], bool] | None:
+        if not isinstance(connection_models, Mapping):
+            model = connection_models(i1, p1, i2, p2, flatnet)
+            if model is None:
+                return None
+            if not callable(model):
+                msg = f"connection_models returned a non-callable model: {model!r}."
+                raise TypeError(msg)
+            return model, False
+        if (model := connection_models.get((c1, p1, c2, p2))) is not None:
+            return model, False
+        if (model := connection_models.get((c2, p2, c1, p1))) is not None:
+            return model, True
+        return None
+
+    reserved = {*taken_names, *recnet}
+    for flatnet in recnet.values():
+        reserved.update(inst["component"] for inst in flatnet["instances"].values())
+    names: dict[int, str] = {}
+    ports: dict[str, tuple[str, str]] = {}
+    new_models: dict[str, Callable[..., Any]] = {}
+
+    def register(model: Callable[..., Any]) -> tuple[str, tuple[str, str]]:
+        if id(model) not in names:
+            i = len(new_models)
+            while f"_connection_model_{i}" in reserved:
+                i += 1
+            name = f"_connection_model_{i}"
+            reserved.add(name)
+            names[id(model)] = name
+            new_models[name] = model
+            ports[name] = _connection_model_ports(model)
+        name = names[id(model)]
+        return name, ports[name]
+
+    def patch_level(flatnet: sax.Netlist) -> sax.Netlist:  # noqa: C901
+        instances = dict(flatnet["instances"])
+        counter = 0
+
+        def new_instance_name() -> str:
+            nonlocal counter
+            while f"_connection_{counter}" in instances:
+                counter += 1
+            return f"_connection_{counter}"
+
+        def patch(p: str, q: str) -> tuple[str, str] | None:
+            ep, eq = _split_instance_port(p), _split_instance_port(q)
+            if ep is None or eq is None:
+                return None
+            c1, c2 = _component_of(instances, ep[0]), _component_of(instances, eq[0])
+            if c1 is None or c2 is None:
+                return None
+            found = find(ep[0], ep[1], eq[0], eq[1], c1, c2, flatnet)
+            if found is None:
+                return None
+            model, flipped = found
+            component, (first, second) = register(model)
+            x = new_instance_name()
+            instances[x] = {"component": component, "settings": {}}
+            a, b = (second, first) if flipped else (first, second)
+            return f"{x},{a}", f"{x},{b}"
+
+        connections: sax.Connections = {}
+        for p, q in flatnet.get("connections", {}).items():
+            if (new := patch(p, q)) is None:
+                connections[p] = q
+            else:
+                connections[p] = new[0]
+                connections[new[1]] = q
+
+        nets: sax.Nets = []
+        for net in flatnet.get("nets", []):
+            if (new := patch(net["p1"], net["p2"])) is None:
+                nets.append(net)
+            else:
+                nets.append({**net, "p2": new[0]})
+                nets.append({**net, "p1": new[1]})
+
+        if len(instances) == len(flatnet["instances"]):
+            return flatnet
+        return cast(
+            sax.Netlist,
+            {
+                **flatnet,
+                "instances": instances,
+                "connections": connections,
+                "nets": nets,
+            },
+        )
+
+    patched = {name: patch_level(flatnet) for name, flatnet in recnet.items()}
+    return patched, cast(sax.Models, new_models)

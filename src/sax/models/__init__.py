@@ -6,6 +6,9 @@ from . import rf
 from .bends import (
     bend,
 )
+from .connections import (
+    connection_mismatch,
+)
 from .couplers import (
     coupler,
     coupler_ideal,
@@ -80,6 +83,7 @@ __all__ = [
     "bend",
     "capacitor",
     "circulator",
+    "connection_mismatch",
     "copier",
     "coplanar_waveguide",
     "coupler",
