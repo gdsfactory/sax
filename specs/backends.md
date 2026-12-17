@@ -43,6 +43,12 @@ reused; numerical values are assembled and solved at evaluation time. Topology
 indices are made concrete NumPy arrays during discovery where possible, while
 S-values remain JAX arrays.
 
+At evaluation, SDict values are matched by their physical (input, output)
+port pairs, independent of insertion order. A model that changes its SDict
+port-pair set after analysis raises `ValueError` instead of reusing stale sparse
+coordinates. `src/tests/test_klu_key_order.py` exercises reordering, topology
+validation, broadcasts, JIT, and gradients.
+
 Batch values broadcast to the joint NumPy/JAX-compatible batch shape, are flattened
 for solving, then reshaped back. Complementary `(N, 1)` and `(1, M)` sweeps yield
 `(N, M)`; incompatible shapes raise `ValueError`. This does not extend the same

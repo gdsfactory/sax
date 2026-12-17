@@ -134,10 +134,15 @@ def analyze_circuit_klu(
     port_map = {k: i for i, k in enumerate(ports)}
 
     idx, Si, Sj, instance_ports = 0, [], [], {}
+    instance_keys = []
     for name, instance in analyzed_instances.items():
         si, sj, _, ports_map = sax.scoo(instance)
         Si.append(si + idx)
         Sj.append(sj + idx)
+        # SDict keys are (input, output); COO uses (row=output, col=input).
+        port_names = {i: port for port, i in ports_map.items()}
+        keys = tuple((port_names[col], port_names[row]) for row, col in zip(si, sj, strict=True))
+        instance_keys.append((name, keys))
         instance_ports.update({f"{name},{p}": i + idx for p, i in ports_map.items()})
         idx += len(ports_map)
 
@@ -192,7 +197,7 @@ def analyze_circuit_klu(
         Cextj,
         I_CSi,
         I_CSj,
-        tuple((k, v[1]) for k, v in analyzed_instances.items()),
+        tuple(instance_keys),
         tuple(port_map),
         symbolic,
     )
@@ -256,19 +261,24 @@ def evaluate_circuit_klu(
         Cextj,
         I_CSi,
         I_CSj,
-        dummy_pms,
+        instance_keys,
         port_map,
         symbolic,
     ) = analyzed
 
-    idx = 0
     Sx = []
     batch_shape = ()
-    for name, _ in dummy_pms:
-        _, _, sx, ports_map = sax.scoo(instances[name])
+    for name, keys in instance_keys:
+        model = instances[name]
+        if isinstance(model, dict):
+            if len(model) != len(keys) or any(key not in model for key in keys):
+                msg = f"KLU instance {name!r} changed its S-parameter port pairs after analysis."
+                raise ValueError(msg)
+            sx = jnp.stack(jnp.broadcast_arrays(*(model[key] for key in keys)), -1)
+        else:
+            _, _, sx, _ = sax.scoo(model)
         Sx.append(sx)
         batch_shape = jnp.broadcast_shapes(batch_shape, sx.shape[:-1])
-        idx += len(ports_map)
 
     Sx = jnp.concatenate(
         [jnp.broadcast_to(sx, (*batch_shape, sx.shape[-1])) for sx in Sx], -1
