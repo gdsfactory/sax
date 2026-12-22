@@ -192,7 +192,7 @@ def analyze_circuit_klu(
         Cextj,
         I_CSi,
         I_CSj,
-        tuple((k, v[1]) for k, v in analyzed_instances.items()),
+        tuple((k, _port_pairs(v)) for k, v in analyzed_instances.items()),
         tuple(port_map),
         symbolic,
     )
@@ -261,14 +261,12 @@ def evaluate_circuit_klu(
         symbolic,
     ) = analyzed
 
-    idx = 0
     Sx = []
     batch_shape = ()
-    for name, _ in dummy_pms:
-        _, _, sx, ports_map = sax.scoo(instances[name])
+    for name, port_pairs in dummy_pms:
+        sx = _values_in_analyzed_order(name, instances[name], port_pairs)
         Sx.append(sx)
         batch_shape = jnp.broadcast_shapes(batch_shape, sx.shape[:-1])
-        idx += len(ports_map)
 
     Sx = jnp.concatenate(
         [jnp.broadcast_to(sx, (*batch_shape, sx.shape[-1])) for sx in Sx], -1
@@ -291,6 +289,36 @@ def evaluate_circuit_klu(
     S = CextT_S_inv_I_CS_Cext.reshape(*batch_shape, n, n)
 
     return S, {p: i for i, p in enumerate(port_map)}
+
+
+def _port_pairs(instance: sax.SCoo) -> tuple[tuple[str, str], ...]:
+    """The (input, output) port pair of every value of an analyzed instance."""
+    si, sj, _, ports_map = instance
+    names = {int(i): p for p, i in ports_map.items()}
+    return tuple((names[int(j)], names[int(i)]) for i, j in zip(si, sj, strict=True))
+
+
+def _values_in_analyzed_order(
+    name: str, s: sax.SType, port_pairs: tuple[tuple[str, str], ...]
+) -> sax.ComplexArray:
+    """The values of an evaluated instance, in the order of its analysis.
+
+    The sparse system is built once, from each model called with its default
+    settings. The values of an ``SDict`` are looked up by their port pair,
+    because the order of its keys may depend on the settings of the model.
+    """
+    if not isinstance(s, dict):
+        return sax.scoo(s)[2]
+    if len(s) != len(port_pairs) or any(pair not in s for pair in port_pairs):
+        msg = (
+            f"The model of instance {name!r} returns other port pairs than with "
+            f"its default settings, which the 'klu' backend does not support. "
+            f"Expected {sorted(port_pairs)}, got {sorted(s)}. "
+            f"Return zeros for the missing pairs, or use the "
+            f"'filipsson_gunnar' backend."
+        )
+        raise ValueError(msg)
+    return jnp.stack(jnp.broadcast_arrays(*(s[pair] for pair in port_pairs)), -1)
 
 
 def _get_instance_ports(
