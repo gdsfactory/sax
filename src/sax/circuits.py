@@ -490,8 +490,9 @@ def _validate_models(
 def _forward_global_settings(
     instances: sax.Instances, settings: sax.Settings
 ) -> sax.Settings:
+    names = {_strip_array_index(k) for k in instances}
     global_settings = {
-        k: settings.pop(k) for k in list(settings.keys()) if k not in instances
+        k: settings.pop(k) for k in list(settings.keys()) if k not in names
     }
     if global_settings:
         settings = update_settings(settings, **global_settings)
