@@ -53,7 +53,8 @@ acyclicity validation raises `ValueError` for recursive component definitions;
 
 Array instances expand to `name<column.row>`. References can infer/patch array
 extents. Evaluation uses the base name's settings for every element; this is not
-independent per-element parameter addressing. Array patching can mutate the input
+independent per-element parameter addressing. Instance netlist settings and
+call-time globals apply to array elements. Array patching can mutate the input
 before subsequent copying: do not assume the whole constructor is side-effect-free.
 
 `flatten_netlist` separately inlines children using `~` by default. Both

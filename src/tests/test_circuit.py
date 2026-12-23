@@ -1,3 +1,7 @@
+import jax.numpy as jnp
+import numpy as np
+import pytest
+
 import sax
 
 SAMPLE_NETLIST = {
@@ -115,6 +119,37 @@ def test_circuit_with_empty_ports_subnetlist() -> None:
     circuit, _ = sax.circuit(netlist, models)
     result = circuit()
     assert set(sax.get_ports(result)) == {"in", "out"}
+
+
+@pytest.mark.parametrize(
+    ("settings", "wl", "neff", "length"),
+    [
+        ({}, 1.55, 2.34, 40.0),
+        ({"wl": 1.5}, 1.5, 2.34, 40.0),
+        ({"length": 30.0}, 1.55, 2.34, 60.0),
+        ({"a": {"length": 30.0}}, 1.55, 2.34, 60.0),
+        ({"a": {"neff": 2.4}}, 1.55, 2.4, 40.0),
+    ],
+)
+def test_array_instance_settings(
+    settings: dict, wl: float, neff: float, length: float
+) -> None:
+    """Netlist and global settings reach the elements of an array instance."""
+    netlist = {
+        "instances": {
+            "a": {
+                "component": "waveguide",
+                "settings": {"length": 20.0, "ng": 2.34},
+                "array": {"columns": 2, "rows": 1},
+            },
+        },
+        "connections": {"a<0.0>,out0": "a<1.0>,in0"},
+        "ports": {"in": "a<0.0>,in0", "out": "a<1.0>,out0"},
+    }
+    circuit, _ = sax.circuit(netlist, {"waveguide": sax.models.straight})
+
+    expected = jnp.exp(2j * jnp.pi * neff * length / wl)
+    np.testing.assert_allclose(circuit(**settings)["in", "out"], expected, rtol=1e-5)
 
 
 if __name__ == "__main__":
