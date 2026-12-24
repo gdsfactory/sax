@@ -196,4 +196,5 @@ select = ["ALL"]
 convention = "google"
 
 [tool.setuptools.packages.find]
+exclude = ["tests", "tests.*"]
 where = ["src"]

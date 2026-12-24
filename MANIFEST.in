@@ -1,0 +1,4 @@
+# Keep the tests in the sdist (downstream packagers run them from there)
+# without shipping them in the wheel; see packages.find exclude in
+# pyproject.toml.
+recursive-include src/tests *.py
