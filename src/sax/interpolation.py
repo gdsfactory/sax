@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Iterable, Sequence
 from functools import partial
 from itertools import product
+from math import prod
 from typing import cast
 
 import jax
@@ -32,6 +33,9 @@ def interpolate_xarray(
 ) -> dict[str, sax.FloatArray]:
     """Interpolate a multi-dimensional xarray with JAX.
 
+    Numeric axes must be strictly increasing or decreasing. String labels
+    must be unique within each axis. The final axis names the returned targets.
+
     Args:
         xarr: the xarray to do a grid-interpolation over
         **kwargs: the other parameters to interpolate over
@@ -41,6 +45,15 @@ def interpolate_xarray(
 
         params: dict[str, NDArray] = {str(k): np.asarray(xarr[k]) for k in xarr.dims}
         new_params, strings = _extract_strings(params)
+        for axis, (name, points) in enumerate(new_params.items()):
+            if name in strings or np.all(points[1:] > points[:-1]):
+                continue
+            if not np.all(points[1:] < points[:-1]):
+                msg = f"Coordinate {name!r} must be strictly monotonic."
+                raise ValueError(msg)
+            # jnp.interp requires ascending coordinates. Keep the samples paired.
+            new_params[name] = points[::-1]
+            data = jnp.flip(data, axis=axis)
         target_name = str(xarr.dims[-1])
         targets = strings[target_name]
         if target_name in kwargs:
@@ -78,6 +91,8 @@ def to_xarray(
 ) -> xr.DataArray:
     """Converts a stacked dataframe into a multi-dimensional xarray.
 
+    Each combination of non-target coordinates must occur exactly once.
+
     Args:
         stacked_data: the data to convert
         target_names: the names of the target columns.
@@ -92,11 +107,18 @@ def to_xarray(
             )
             raise ValueError(msg)
     param_names = [c for c in df.columns if c not in target_names]
+    if param_names and df.duplicated(subset=param_names).any():
+        msg = f"Found duplicate coordinate combinations for {param_names}."
+        raise ValueError(msg)
     df = cast(pd.DataFrame, df[[*param_names, *target_names]])
     df = df.sort_values(by=param_names).reset_index(drop=True)
     params: dict[str, Array | NDArray] = {
         c: np.asarray(df[c].unique()) for c in param_names
     }
+    expected = prod(len(values) for values in params.values())
+    if len(df) != expected:
+        msg = f"Grid is incomplete: expected {expected} rows, got {len(df)}."
+        raise ValueError(msg)
     params["targets"] = np.array(list(target_names), dtype=object)
     data = df[target_names].to_numpy()
     data = data.reshape(*(v.shape[0] for v in params.values()))
@@ -213,9 +235,12 @@ def _extract_strings(
     string_map = {}  # jax does not like strings
     new_params = {}
     for k, v in list(params.items()):
-        if v.dtype == object:  # probably string array!
+        if v.dtype.kind in {"O", "U", "T"}:
             string_map[k] = {s: i for i, s in enumerate(v)}
-            new_params[k] = np.array(list(string_map[k].values()), dtype=int)
+            if len(string_map[k]) != len(v):
+                msg = f"Coordinate {k!r} must have unique labels."
+                raise ValueError(msg)
+            new_params[k] = np.arange(len(v))
         else:
             new_params[k] = np.array(v, dtype=float)
     return new_params, string_map

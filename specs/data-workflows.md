@@ -74,12 +74,14 @@ the direct S-dictionary round trip.
   mode suffixes become mode `"1"`.
 - `to_df(DataArray)` stacks coordinates into rows with a target value column.
 - `to_xarray(df, target_names=("amp", "phi"))` sorts non-target columns, reshapes
-  into their Cartesian grid, and adds a final `targets` axis. The data must form
-  a complete, unique rectangular grid; missing or duplicated combinations are not
-  a supported scattered-data input.
+  into their Cartesian grid, and adds a final `targets` axis. Missing or duplicated
+  coordinate combinations raise `ValueError`, even when the row count matches
+  the size of the grid.
 - `interpolate_xarray` returns a dictionary keyed by final-axis target labels.
-  Numeric coordinates are linearly interpolated; object/string axes are categorical
-  selections. Target-axis interpolation is rejected. Unspecified numerical inputs
+  Numeric coordinates must be strictly increasing or decreasing. Interpolation
+  reverses each descending axis together with its data. Object and string axes
+  select categories and require unique labels, including on the target axis.
+  Target-axis interpolation is rejected. Unspecified numerical inputs
   default to coordinate means; unspecified categorical axes retain all categories.
 - Numeric queries broadcast together. Coordinate mapping uses `jnp.interp` and
   first-order `map_coordinates(..., mode="nearest")`, so out-of-range queries
@@ -90,9 +92,11 @@ static data and uses JAX for numerical queries; this is not a promise to trace
 arbitrary xarray operations or dynamic categorical strings.
 
 Evidence: [`interpolation.py`](../src/sax/interpolation.py).
-`test_interpolation_contract.py` verifies linear interpolation, boundary clamping,
-JIT, and an interior gradient. Examples: [`12_data_parsers.md`](../docs/nbs/examples/12_data_parsers.md),
-[`13_surface_models.md`](../docs/nbs/examples/13_surface_models.md). These examples
+[`test_interpolation_contract.py`](../src/tests/test_interpolation_contract.py) verifies
+grid completeness, coordinate order, category selection, linear interpolation,
+boundary clamping, JIT, and interior gradients. Examples:
+[`12_data_parsers.ipynb`](../nbs/examples/12_data_parsers.ipynb),
+[`13_surface_models.ipynb`](../nbs/examples/13_surface_models.ipynb). These examples
 are not part of the four notebook tests run for the baseline.
 
 ## Neural fitting and losses
