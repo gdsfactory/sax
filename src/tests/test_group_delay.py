@@ -8,6 +8,7 @@ from sax.group_delay import (
     check_group_delay,
     group_delay_from_phase,
     group_delay_from_sparameter,
+    group_delay_from_sparameters,
     group_delay_metadata,
     phase_compensation_rad,
 )
@@ -116,3 +117,27 @@ def test_metadata_check_and_compensation_reject_bad_input() -> None:
         phase_compensation_rad(np.inf, 0.796, 100.0)
     with pytest.raises(ValueError, match="finite"):
         phase_compensation_rad(10e9, np.nan, 100.0)
+
+
+def test_group_delay_from_sparameters_sdict() -> None:
+    wavelength_um, phase_rad = _linear_phase()
+    sdict = {
+        ("in0", "out0"): np.exp(1j * phase_rad),
+        ("in0", "out1"): np.exp(1j * phase_rad * 2),
+    }
+    delays = group_delay_from_sparameters(wavelength_um, sdict)
+    np.testing.assert_allclose(delays[("in0", "out0")], 100.0, atol=1e-6)
+    np.testing.assert_allclose(delays[("in0", "out1")], 200.0, atol=1e-6)
+    selected = group_delay_from_sparameters(
+        wavelength_um, sdict, keys=[("in0", "out1")]
+    )
+    assert list(selected) == [("in0", "out1")]
+
+
+def test_group_delay_from_sparameters_rejects_bad_input() -> None:
+    wavelength_um, phase_rad = _linear_phase()
+    sdict = {("in0", "out0"): np.exp(1j * phase_rad)}
+    with pytest.raises(ValueError, match="Did not find"):
+        group_delay_from_sparameters(wavelength_um, sdict, keys=[("in0", "out9")])
+    with pytest.raises(ValueError, match="monotonic"):
+        group_delay_from_sparameters([1.55, 1.55], {("a", "b"): [1.0 + 0j, 1.0 + 0j]})
