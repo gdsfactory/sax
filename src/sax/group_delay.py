@@ -23,7 +23,9 @@ validates a design for fabrication.
 
 from __future__ import annotations
 
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from typing import Any
 
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
@@ -33,6 +35,7 @@ __all__ = [
     "check_group_delay",
     "group_delay_from_phase",
     "group_delay_from_sparameter",
+    "group_delay_from_sparameters",
     "group_delay_metadata",
     "phase_compensation_rad",
 ]
@@ -156,6 +159,47 @@ def group_delay_from_sparameter(
         raise ValueError(msg)
     phase = np.unwrap(np.angle(values))
     return group_delay_from_phase(wavelength, phase)
+
+
+def group_delay_from_sparameters(
+    wavelength_um: ArrayLike,
+    sdict: Mapping[Any, ArrayLike],
+    keys: Sequence[Any] | None = None,
+) -> dict[Any, NDArray[np.float64]]:
+    """Compute group delay for every port pair in an S-parameter dict.
+
+    This is the dict-level counterpart of
+    :func:`group_delay_from_sparameter`, for the ``SDict`` mapping a
+    SAX model returns: keys are port combinations such as
+    ``("in0", "out0")`` and values are complex S-parameter arrays over
+    the wavelength sweep. The wavelength array is passed separately,
+    matching how SAX models take ``wl``.
+
+    Args:
+        wavelength_um: Wavelengths in um, strictly monotonic.
+        sdict: Mapping from port combination to complex S-parameter
+            array at each wavelength.
+        keys: Port combinations to process. Defaults to every key in
+            ``sdict``.
+
+    Returns:
+        Dictionary mapping each processed port combination to its
+        group delay in fs at each wavelength, in the input order.
+
+    Raises:
+        ValueError: If a requested key is missing, or any spectrum
+            fails validation in :func:`group_delay_from_sparameter`.
+    """
+    wavelength = _as_finite_1d(wavelength_um, "wavelength_um")
+    _check_wavelength(wavelength)
+    selected = tuple(sdict) if keys is None else tuple(keys)
+    delays: dict[Any, NDArray[np.float64]] = {}
+    for key in selected:
+        if key not in sdict:
+            msg = f"Did not find {key!r} in {list(sdict.keys())}"
+            raise ValueError(msg)
+        delays[key] = group_delay_from_sparameter(wavelength, sdict[key])
+    return delays
 
 
 def group_delay_metadata(
